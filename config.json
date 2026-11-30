@@ -30,6 +30,13 @@
         "range": "last7"
       },
       {
+        "name": "RiderPerformanceLM",
+        "view": "RiderPerformance",
+        "mode": "replace",
+        "slider": true,
+        "range": "prevmonth"
+      },
+      {
         "name": "LateLoginReport",
         "view": "LateLoginReport",
         "mode": "history",

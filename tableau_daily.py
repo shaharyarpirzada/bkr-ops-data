@@ -5,6 +5,7 @@ Date slider, set automatically on every run:
   range "mtd"   → start = 1st of the month of the latest data day, end = latest date available
                   (on the 1st of a month this gives the full previous month)
   range "last7" → the last 7 days (missed days fill themselves in)
+  range "prevmonth" → the full month before the latest data month (on 1 Dec: October)
   End date: the script types today's date and Tableau moves it back to the last day that has data.
   That date is logged and saved in the Data_Up_To column.
 
@@ -101,7 +102,10 @@ def set_range(page, fr, kind):
         end = datetime.strptime(d[1]["t"], "%m/%d/%Y").date()
     except Exception:
         end = today - timedelta(days=1)
-    start = end.replace(day=1) if kind == "mtd" else end - timedelta(days=6)
+    if kind == "prevmonth":                      # the full month before the latest data month
+        end = end.replace(day=1) - timedelta(days=1)
+        type_date(page, fr, 1, mdy(end))
+    start = end.replace(day=1) if kind in ("mtd", "prevmonth") else end - timedelta(days=6)
     type_date(page, fr, 0, mdy(start))
     d = slider_dates(page, fr)
     log(f"   date range now: {d[0]['t'] if d else '?'} → {d[1]['t'] if d else '?'}")
