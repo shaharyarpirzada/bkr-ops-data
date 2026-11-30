@@ -28,8 +28,15 @@ def parse_chunk(rid, txt):
     g = lambda rx, d="": (re.search(rx, txt) or [None, d])[1]
     times = re.findall(r"\b\d{1,3}:\d{2}:\d{2}\b", txt)  # time worked, breaks time, late time
     sess = re.search(r"\b(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\b", txt)
-    lines = [l.strip() for l in txt.splitlines() if l.strip()]
-    state = next((l for l in reversed(lines) if re.fullmatch(r"[A-Za-z][A-Za-z \-_/]{1,30}", l)), "")
+    tail = re.split(r"\b\d{1,3}:\d{2}:\d{2}\b", txt)[-1]          # text after the Late time column
+    tail = re.split(r"Items per page|Showing \d+ results", tail)[0]   # drop the page footer
+    words = [l.strip() for l in tail.splitlines() if re.fullmatch(r"[A-Za-z][A-Za-z .\-_/]{1,30}", l.strip())]
+    state = " ".join(words)
+    if re.fullmatch(r"by .+", state, re.I):                         # "Break" + "By rider" split across lines
+        state = "Break " + state.lower()
+    m = re.search(r"Break(?: by [a-z ]+)?|Temp\. offline|Not working|Available|Starting|Ending|Working|Ready|Late",
+                  state, re.I)
+    state = m.group(0) if m else state
     return {
         "id": rid,
         "name": re.sub(r"\s*-\s*BKR\s*$", "", g(r"Name:\s*([^\n]+)")).strip(),
