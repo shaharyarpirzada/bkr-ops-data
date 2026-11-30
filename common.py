@@ -93,8 +93,9 @@ def _body_text(msg):
     return re.sub(r"<[^>]+>", " ", " ".join(out))
 
 
-def fetch_otp(sent_after, timeout=180):
-    """Wait for the login-code email (sent after `sent_after`) and return the code."""
+def fetch_otp(sent_after, timeout=180, skip=()):
+    """Wait for the login-code email (sent after `sent_after`) and return the code.
+    Codes in `skip` were already tried (e.g. another job's code that arrived at the same time)."""
     if not os.getenv("OTP_IMAP_USER") and os.getenv("HEADED") == "1":
         # Testing on your PC without the Gmail set up yet: type the code yourself
         print("\n>>> TYPE the login code from your Outlook email below and press Enter:", flush=True)
@@ -118,14 +119,15 @@ def fetch_otp(sent_after, timeout=180):
                     when = parsedate_to_datetime(msg["Date"])
                 except Exception:
                     continue
-                if when < sent_after - timedelta(seconds=30):
+                if when < sent_after - timedelta(seconds=10):
                     break
                 if sender and sender not in str(msg.get("From", "")).lower():
                     continue
                 hit = rx.search(str(msg.get("Subject", "")) + " " + _body_text(msg))
-                if hit:
+                code = hit and (hit.group(1) or hit.group(2))
+                if code and code not in skip:
                     log("Login code received")
-                    return hit.group(1) or hit.group(2)
+                    return code
         finally:
             try:
                 m.logout()
@@ -201,9 +203,28 @@ def ensure_login(page, url, logged_in):
             b.first.click()
             page.wait_for_timeout(1500)
             break
-    boxes = _first(page, OTP_SEL, 20000)
-    if boxes:
-        code = fetch_otp(started)
+    used = []
+    for attempt in range(3):              # another job may log in at the same moment: try the next code
+        boxes = _first(page, OTP_SEL, 20000 if attempt == 0 else 4000)
+        if not boxes:
+            break
+        if attempt:
+            log("Code not accepted, waiting for the next code email")
+            for label in ["Resend", "Send again", "resend"]:
+                b = page.locator(f"a:has-text('{label}'), button:has-text('{label}')")
+                try:
+                    if b.count() and b.first.is_visible():
+                        started = datetime.now(BH)
+                        b.first.click()
+                        page.wait_for_timeout(2000)
+                        break
+                except Exception:
+                    pass
+            boxes = _first(page, OTP_SEL, 4000)
+            if not boxes:
+                break
+        code = fetch_otp(started, skip=used)
+        used.append(code)
         if boxes.count() >= len(code):  # one box per digit
             for i, ch in enumerate(code):
                 boxes.nth(i).fill(ch)
@@ -217,6 +238,8 @@ def ensure_login(page, url, logged_in):
                 pass
         _next(page)
         page.wait_for_timeout(8000)
+        if not _first(page, OTP_SEL, 1500):
+            break
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(6000)
     if not logged_in(page):
