@@ -13,6 +13,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip }
       - run: pip install -r requirements.txt
+      - name: Settings from the BKROps secret
+        run: printf '%s\n' "$BKROPS" > .env
+        env:
+          BKROPS: ${{ secrets.BKROPS }}
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -30,29 +34,9 @@ jobs:
           key: rooster-session-${{ github.run_id }}
           restore-keys: rooster-session-
       - run: python tableau_daily.py
-        env:
-          TALABAT_USER: ${{ secrets.TALABAT_USER }}
-          TALABAT_PASSWORD: ${{ secrets.TALABAT_PASSWORD }}
-          OTP_IMAP_HOST: ${{ secrets.OTP_IMAP_HOST }}
-          OTP_IMAP_USER: ${{ secrets.OTP_IMAP_USER }}
-          OTP_IMAP_PASSWORD: ${{ secrets.OTP_IMAP_PASSWORD }}
-          OTP_FROM: ${{ secrets.OTP_FROM }}
-          SESSION_KEY: ${{ secrets.SESSION_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          ERP_DB_ID: ${{ secrets.ERP_DB_ID }}
       - name: Rooster riders (vehicle types, contracts)
         if: always()
         run: python rooster_riders.py
-        env:
-          TALABAT_USER: ${{ secrets.TALABAT_USER }}
-          TALABAT_PASSWORD: ${{ secrets.TALABAT_PASSWORD }}
-          OTP_IMAP_HOST: ${{ secrets.OTP_IMAP_HOST }}
-          OTP_IMAP_USER: ${{ secrets.OTP_IMAP_USER }}
-          OTP_IMAP_PASSWORD: ${{ secrets.OTP_IMAP_PASSWORD }}
-          OTP_FROM: ${{ secrets.OTP_FROM }}
-          SESSION_KEY: ${{ secrets.SESSION_KEY }}
-          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
-          ERP_DB_ID: ${{ secrets.ERP_DB_ID }}
       - if: always()
         uses: actions/cache/save@v4
         with:
