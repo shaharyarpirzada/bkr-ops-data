@@ -1,0 +1,43 @@
+name: Rooster live (every 15 min)
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+concurrency: { group: rooster, cancel-in-progress: false }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('requirements.txt') }}
+      - run: python -m playwright install --with-deps chromium
+      - name: Restore saved login (encrypted)
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: rooster-session-${{ github.run_id }}
+          restore-keys: rooster-session-
+      - run: python rooster_live.py
+        env:
+          TALABAT_USER: ${{ secrets.TALABAT_USER }}
+          TALABAT_PASSWORD: ${{ secrets.TALABAT_PASSWORD }}
+          OTP_IMAP_HOST: ${{ secrets.OTP_IMAP_HOST }}
+          OTP_IMAP_USER: ${{ secrets.OTP_IMAP_USER }}
+          OTP_IMAP_PASSWORD: ${{ secrets.OTP_IMAP_PASSWORD }}
+          OTP_FROM: ${{ secrets.OTP_FROM }}
+          SESSION_KEY: ${{ secrets.SESSION_KEY }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          ERP_DB_ID: ${{ secrets.ERP_DB_ID }}
+      - name: Keep login for next run (encrypted)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: rooster-session-${{ github.run_id }}-${{ github.run_attempt }}
