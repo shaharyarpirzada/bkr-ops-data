@@ -1,4 +1,4 @@
-name: Tableau daily load
+name: Rooster riders daily (Tableau runs on the office PC)
 on:
   schedule:
     - cron: "0 8 * * *"   # 11:00 Bahrain time, every day
@@ -33,7 +33,7 @@ jobs:
           path: state
           key: rooster-session-${{ github.run_id }}
           restore-keys: rooster-session-
-      - run: python tableau_daily.py
+      # Tableau blocks GitHub's servers (403), so tableau_daily.py runs on the PC via Windows Task Scheduler
       - name: Rooster riders (vehicle types, contracts)
         if: always()
         run: python rooster_riders.py
