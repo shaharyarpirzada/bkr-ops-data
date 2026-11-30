@@ -1,0 +1,58 @@
+{
+  "rooster": {
+    "url": "https://bh.me.logisticsbackoffice.com/dashboard/rooster/live-3pl",
+    "on_shift_states": "working|ready|break|delivering|picking|busy",
+    "no_show_after_late_min": 30,
+    "keep_daily_days": 120,
+    "riders_url": "https://bh.me.logisticsbackoffice.com/dashboard/rooster/workers?filter_status=active_contract&page=1&size=100"
+  },
+  "tableau": {
+    "base": "https://tableau.deliveryhero.net",
+    "site": "Talabat",
+    "workbook": "FleetPartnerReport-Bahrain",
+    "filters": {
+      "contract_name": "bkr business solutions",
+      "city_name": "Bahrain"
+    },
+    "views": [
+      {
+        "name": "RiderPerformance",
+        "view": "RiderPerformance",
+        "mode": "replace",
+        "slider": true,
+        "range": "mtd"
+      },
+      {
+        "name": "RiderPerformance7d",
+        "view": "RiderPerformance",
+        "mode": "replace",
+        "slider": true,
+        "range": "last7"
+      },
+      {
+        "name": "LateLoginReport",
+        "view": "LateLoginReport",
+        "mode": "history",
+        "date_column": "created_date"
+      },
+      {
+        "name": "NoShowReport",
+        "view": "NoShowReport",
+        "mode": "history",
+        "date_column": "created_date"
+      },
+      {
+        "name": "DailyPerformance",
+        "view": "DailyPerformance",
+        "mode": "history",
+        "date_column": "created_date"
+      },
+      {
+        "name": "AbsentRidersReport",
+        "view": "AbsentRidersReport",
+        "mode": "replace",
+        "crosstab": true
+      }
+    ]
+  }
+}

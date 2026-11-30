@@ -1,0 +1,193 @@
+"""Every 15 minutes: read Rooster → Live 3PL → Riders and write it to Google Sheets.
+
+Tabs written in BKR_ERP_Database:
+  Rooster_Live   latest picture of every rider (replaced each run)
+  Live_Daily     one row per rider per shift per day (kept as history, updated each run)
+"""
+import os, re
+from datetime import timedelta
+
+from playwright.sync_api import sync_playwright
+
+from common import CONFIG, ensure_login, load_session, log, now_bh, open_db, save_session, sheet, write_table
+
+C = CONFIG["rooster"]
+LIVE_HEADER = ["Snapshot_At", "Rider_ID", "Name", "Phone", "Session_Start", "Session_End", "UTR", "Deliveries",
+               "Worked_Min", "Acceptance_Pct", "Wallet_BHD", "Breaks", "Break_Min", "Late_Min", "Rider_State", "No_Show"]
+DAILY_HEADER = ["Date", "Rider_ID", "Name", "Session", "First_Seen", "Last_Seen", "Max_Late_Min", "Worked_Min",
+                "Deliveries", "Break_Min", "Last_State", "Logged_In", "No_Show"]
+ON_SHIFT = re.compile(C["on_shift_states"], re.I)
+
+
+def mins(hms):
+    h, m, s = (int(x) for x in hms.split(":"))
+    return round(h * 60 + m + s / 60, 1)
+
+
+def parse_chunk(rid, txt):
+    g = lambda rx, d="": (re.search(rx, txt) or [None, d])[1]
+    times = re.findall(r"\b\d{1,3}:\d{2}:\d{2}\b", txt)  # time worked, breaks time, late time
+    sess = re.search(r"\b(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})\b", txt)
+    lines = [l.strip() for l in txt.splitlines() if l.strip()]
+    state = next((l for l in reversed(lines) if re.fullmatch(r"[A-Za-z][A-Za-z \-_/]{1,30}", l)), "")
+    return {
+        "id": rid,
+        "name": re.sub(r"\s*-\s*BKR\s*$", "", g(r"Name:\s*([^\n]+)")).strip(),
+        "phone": g(r"Phone no\.?:\s*(\+?\d+)"),
+        "start": sess.group(1) if sess else "", "end": sess.group(2) if sess else "",
+        "utr": g(r"UTR:\s*([\d.]+)", "0"), "deliveries": int(g(r"Deliveries:\s*(\d+)", "0")),
+        "worked": mins(times[0]) if len(times) > 0 else 0,
+        "accept": g(r"(\d+(?:\.\d+)?)\s*%", ""),
+        "wallet": g(r"BHD\s*(-?[\d.,]+)", ""),
+        "breaks": g(r"BHD\s*-?[\d.,]+\s+(\d+)\s", "0"),
+        "break_min": mins(times[1]) if len(times) > 1 else 0,
+        "late": mins(times[2]) if len(times) > 2 else 0,
+        "state": state,
+    }
+
+
+SCROLL_JS = """() => { let n=0; document.querySelectorAll('*').forEach(el => {
+  const st = getComputedStyle(el);
+  if (el.scrollHeight > el.clientHeight + 50 && /(auto|scroll)/.test(st.overflowY)) { el.scrollTop = el.scrollHeight; n++; } });
+  window.scrollTo(0, document.body.scrollHeight); return n; }"""
+NEXT_SEL = ["button[aria-label*='next' i]:not([disabled])", "[aria-label*='next page' i]:not([disabled])",
+            "li.pagination-next:not(.disabled) a", "button:has-text('Load more')", "button:has-text('Show more')"]
+
+
+def collect(page, found):
+    text = page.evaluate("document.body.innerText")
+    parts = re.split(r"\bID:\s*(\d{4,})", text)
+    for i in range(1, len(parts) - 1, 2):
+        found[parts[i]] = parse_chunk(parts[i], parts[i + 1])
+
+
+def bump_page_size(page):
+    """If there is a 'rows per page' selector, choose the largest option."""
+    for sel in ["select"]:
+        for i in range(page.locator(sel).count()):
+            el = page.locator(sel).nth(i)
+            try:
+                opts = [o for o in el.locator("option").all_inner_texts() if o.strip().isdigit()]
+                if opts:
+                    el.select_option(label=max(opts, key=int))
+                    page.wait_for_timeout(2500)
+                    log(f"   rows per page set to {max(opts, key=int)}")
+                    return
+            except Exception:
+                pass
+
+
+def scrape(page, expected):
+    found, still = {}, 0
+    bump_page_size(page)
+    for _ in range(200):
+        before = len(found)
+        collect(page, found)
+        if expected and len(found) >= expected:
+            break
+        page.evaluate(SCROLL_JS)
+        page.mouse.move(700, 700)
+        page.mouse.wheel(0, 3000)
+        page.wait_for_timeout(900)
+        collect(page, found)
+        if len(found) == before:
+            clicked = False
+            # Rooster: numbered page buttons under nav[aria-label=Pagination]
+            nav = page.locator("nav[aria-label='Pagination'] button")
+            cur = page.locator("nav[aria-label='Pagination'] button[data-selected='true']")
+            if nav.count() and cur.count():
+                want = str(int(cur.first.inner_text().strip() or 0) + 1)
+                nxt = page.locator("nav[aria-label='Pagination'] button", has_text=re.compile(rf"^\s*{want}\s*$"))
+                if nxt.count():
+                    nxt.first.click()
+                    page.wait_for_timeout(2500)
+                    still = 0
+                    continue
+            for sel in NEXT_SEL:
+                b = page.locator(sel)
+                if b.count() and b.first.is_visible():
+                    b.first.click()
+                    page.wait_for_timeout(2000)
+                    clicked = True
+                    break
+            still = 0 if clicked else still + 1
+        else:
+            still = 0
+        if still >= 4:
+            break
+    return list(found.values())
+
+
+INSPECT = "--inspect" in os.sys.argv
+
+
+def main():
+    now = now_bh()
+    stamp = now.strftime("%Y-%m-%d %H:%M")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=os.getenv("HEADED") != "1")
+        ctx = browser.new_context(storage_state=load_session("rooster"), viewport={"width": 1600, "height": 1200})
+        page = ctx.new_page()
+        ensure_login(page, C["url"], lambda pg: "live-3pl" in pg.url and pg.locator("input[type=password]").count() == 0
+                     and "Search Riders" in pg.evaluate("document.body.innerText"))
+        page.wait_for_selector("text=/Showing \\d+ results/", timeout=60000)
+        m = re.search(r"Showing (\d+) results", page.evaluate("document.body.innerText"))
+        expected = int(m.group(1)) if m else 0
+        net = []
+        page.on("response", lambda r: net.append(f"{r.status} {r.request.resource_type} {r.url[:200]}") if r.request.resource_type in ("xhr", "fetch") else None)
+        riders = scrape(page, expected)
+        log(f"Page says {expected} riders; read {len(riders)}")
+        if INSPECT or (expected and len(riders) < expected * 0.9):
+            os.makedirs("inspect", exist_ok=True)
+            page.screenshot(path="inspect/rooster_screen.png", full_page=True)
+            open("inspect/rooster_network.txt", "w").write("\n".join(net))
+            open("inspect/rooster_page.html", "w", encoding="utf-8").write(page.content())
+        save_session("rooster", ctx.storage_state())
+        browser.close()
+    if INSPECT:
+        log("Inspect mode: nothing written to Google Sheets. Screenshot saved in the inspect folder.")
+        return
+    if not riders:
+        raise SystemExit("No riders found on the page; layout may have changed")
+
+    ns_min = C["no_show_after_late_min"]
+    for r in riders:
+        r["no_show"] = "Y" if r["worked"] == 0 and r["late"] >= ns_min and not ON_SHIFT.search(r["state"]) else ""
+
+    db = open_db()
+    write_table(sheet(db, "Rooster_Live", len(LIVE_HEADER)), LIVE_HEADER, [[
+        stamp, r["id"], r["name"], r["phone"], r["start"], r["end"], r["utr"], r["deliveries"], r["worked"],
+        r["accept"], r["wallet"], r["breaks"], r["break_min"], r["late"], r["state"], r["no_show"]] for r in riders])
+
+    # ---- daily history (one row per rider + shift + day) ----
+    ws = sheet(db, "Live_Daily", len(DAILY_HEADER))
+    old = ws.get_all_values()
+    rows = old[1:] if old and old[0] == DAILY_HEADER else []
+    keep_from = (now - timedelta(days=C["keep_daily_days"])).strftime("%Y-%m-%d")
+    rows = [x for x in rows if x and x[0] >= keep_from]
+    index = {(x[0], x[1], x[3]): x for x in rows}
+    for r in riders:
+        if not r["start"]:
+            continue
+        # a shift that started later in the day than "now" began yesterday (crosses midnight)
+        hm = now.strftime("%H:%M")
+        day = now - timedelta(days=1) if (r["start"] > hm and hm < "06:00" and r["start"] >= "12:00") else now
+        key = (day.strftime("%Y-%m-%d"), r["id"], f'{r["start"]}-{r["end"]}')
+        x = index.get(key)
+        logged = "Y" if r["worked"] > 0 or ON_SHIFT.search(r["state"]) else ""
+        if x:
+            x[2], x[5] = r["name"], stamp
+            x[6] = str(max(float(x[6] or 0), r["late"]))
+            x[7], x[8], x[9], x[10] = str(r["worked"]), str(r["deliveries"]), str(r["break_min"]), r["state"]
+            x[11] = "Y" if x[11] == "Y" or logged else ""
+            x[12] = "" if x[11] == "Y" else r["no_show"]
+        else:
+            index[key] = [key[0], r["id"], r["name"], key[2], stamp, stamp, str(r["late"]), str(r["worked"]),
+                          str(r["deliveries"]), str(r["break_min"]), r["state"], logged, r["no_show"]]
+    out = sorted(index.values(), key=lambda x: (x[0], x[1]))
+    write_table(ws, DAILY_HEADER, out)
+    log(f"Saved. Late now: {sum(1 for r in riders if r['late'] > 0)} · No-show risk: {sum(1 for r in riders if r['no_show'])}")
+
+
+if __name__ == "__main__":
+    main()

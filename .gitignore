@@ -1,0 +1,6 @@
+.env
+state/
+inspect/
+__pycache__/
+*.log
+last_run_log*.txt

@@ -1,0 +1,4 @@
+playwright>=1.55
+greenlet>=3.2.4
+gspread>=6.1
+cryptography>=44
