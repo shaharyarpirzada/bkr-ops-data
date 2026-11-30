@@ -181,6 +181,16 @@ def fallback_csv(ctx, v):
     return parse(body) if r.ok and not body.lstrip()[:1] == b"<" else []
 
 
+def where(page):
+    """One short line about the page we ended up on (for the run log)."""
+    try:
+        u = re.sub(r"[?#].*", "", page.url)
+        t = re.sub(r"\s+", " ", page.evaluate("document.body ? document.body.innerText : ''"))[:160]
+        return f"page: {u} | title: {page.title()[:60]} | frames: {len(page.frames)} | text: {t}"
+    except Exception as e:
+        return f"page: ? ({e})"
+
+
 def main(inspect=False):
     stamp = now_bh().strftime("%Y-%m-%d %H:%M")
     got = {}
@@ -205,6 +215,7 @@ def main(inspect=False):
                     rows = parse(download_crosstab(page, fr, v.get("sheet", "")))
                 except Exception as e:
                     log(f"   !! slider/download step failed ({str(e).splitlines()[0][:150]}); using the default range instead")
+                    log("      " + where(page))
                     debug_snapshot(page, v["name"])
                     upto, rows = "", []
             if not rows and v.get("crosstab"):
