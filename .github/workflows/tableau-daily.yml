@@ -1,0 +1,62 @@
+name: Tableau daily load
+on:
+  schedule:
+    - cron: "0 8 * * *"   # 11:00 Bahrain time, every day
+  workflow_dispatch:
+permissions: { actions: write, contents: read }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ hashFiles('requirements.txt') }}
+      - run: python -m playwright install --with-deps chromium
+      - uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: tableau-session-${{ github.run_id }}
+          restore-keys: tableau-session-
+      - name: Restore saved Rooster login (encrypted)
+        uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: rooster-session-${{ github.run_id }}
+          restore-keys: rooster-session-
+      - run: python tableau_daily.py
+        env:
+          TALABAT_USER: ${{ secrets.TALABAT_USER }}
+          TALABAT_PASSWORD: ${{ secrets.TALABAT_PASSWORD }}
+          OTP_IMAP_HOST: ${{ secrets.OTP_IMAP_HOST }}
+          OTP_IMAP_USER: ${{ secrets.OTP_IMAP_USER }}
+          OTP_IMAP_PASSWORD: ${{ secrets.OTP_IMAP_PASSWORD }}
+          OTP_FROM: ${{ secrets.OTP_FROM }}
+          SESSION_KEY: ${{ secrets.SESSION_KEY }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          ERP_DB_ID: ${{ secrets.ERP_DB_ID }}
+      - name: Rooster riders (vehicle types, contracts)
+        if: always()
+        run: python rooster_riders.py
+        env:
+          TALABAT_USER: ${{ secrets.TALABAT_USER }}
+          TALABAT_PASSWORD: ${{ secrets.TALABAT_PASSWORD }}
+          OTP_IMAP_HOST: ${{ secrets.OTP_IMAP_HOST }}
+          OTP_IMAP_USER: ${{ secrets.OTP_IMAP_USER }}
+          OTP_IMAP_PASSWORD: ${{ secrets.OTP_IMAP_PASSWORD }}
+          OTP_FROM: ${{ secrets.OTP_FROM }}
+          SESSION_KEY: ${{ secrets.SESSION_KEY }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          ERP_DB_ID: ${{ secrets.ERP_DB_ID }}
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: state
+          key: tableau-session-${{ github.run_id }}-${{ github.run_attempt }}
+      # GitHub pauses schedules after 60 days without repo changes; this keeps them on
+      - uses: liskin/gh-workflow-keepalive@v1
