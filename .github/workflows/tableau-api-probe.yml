@@ -1,0 +1,14 @@
+name: Tableau API probe
+on: { workflow_dispatch: {} }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Can GitHub reach the Tableau API (no auth, no secret)
+        run: |
+          echo "serverinfo status from GitHub:"
+          code=$(curl -s -o resp.txt -w "%{http_code}" https://tableau.deliveryhero.net/api/3.4/serverinfo || echo "curl-failed")
+          echo "HTTP $code"
+          echo "---- first 500 bytes of response ----"
+          head -c 500 resp.txt; echo
