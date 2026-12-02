@@ -1,13 +1,15 @@
 name: Rooster live (every 5 min)
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # GitHub is unreliable at */5 (it delays/drops most short-interval runs), so we start
+    # hourly - which it honours far better - and take a snapshot every 5 min inside one run.
+    - cron: "7 * * * *"
   workflow_dispatch:
 concurrency: { group: rooster, cancel-in-progress: false }
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,10 +30,21 @@ jobs:
           path: state
           key: rooster-session-${{ github.run_id }}
           restore-keys: rooster-session-
-      - run: python rooster_live.py
+      - name: Snapshot every 5 minutes for about an hour
+        run: |
+          end=$((SECONDS + 3300))     # keep looping for 55 minutes
+          n=0
+          while [ $SECONDS -lt $end ]; do
+            n=$((n + 1))
+            echo "=== snapshot $n at $(date -u +%H:%M:%S) UTC ==="
+            python rooster_live.py || echo "   snapshot $n failed, will try again in 5 min"
+            sleep 300
+          done
       - name: Keep login for next run (encrypted)
         if: always()
         uses: actions/cache/save@v4
         with:
           path: state
           key: rooster-session-${{ github.run_id }}-${{ github.run_attempt }}
+      # GitHub pauses schedules after 60 days without repo changes; this keeps them on
+      - uses: liskin/gh-workflow-keepalive@v1
