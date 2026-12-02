@@ -5,11 +5,11 @@ Tabs written in BKR_ERP_Database:
   Live_Daily     one row per rider per shift per day (kept as history, updated each run)
 """
 import json, os, re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from playwright.sync_api import sync_playwright
 
-from common import CONFIG, ensure_login, load_session, log, now_bh, open_db, save_session, sheet, write_table
+from common import BH, CONFIG, ensure_login, load_session, log, now_bh, open_db, save_session, sheet, write_table
 
 C = CONFIG["rooster"]
 LIVE_HEADER = ["Snapshot_At", "Rider_ID", "Name", "Phone", "Session_Start", "Session_End", "UTR", "Deliveries",
@@ -131,21 +131,6 @@ def scrape(page, expected):
 LIVE_API = "/api/rider-live-operations/v1/external/city/1/riders"
 
 
-def _g(d, *keys):
-    """Case-insensitive lookup across candidate keys, with simple dotted-path support."""
-    for k in keys:
-        cur, ok = d, True
-        for part in k.split("."):
-            if isinstance(cur, dict):
-                hit = next((cur[kk] for kk in cur if kk.lower() == part.lower()), None)
-                cur = hit
-            else:
-                ok = False; break
-        if ok and cur not in (None, ""):
-            return cur
-    return None
-
-
 def _num(v):
     try:
         return float(str(v).replace(",", "").replace("%", "").strip())
@@ -153,43 +138,41 @@ def _num(v):
         return 0.0
 
 
-def _hm(v):
-    """A clock time HH:MM out of an ISO timestamp or an already-HH:MM string."""
-    s = str(v or "")
-    m = re.search(r"(\d{1,2}):(\d{2})", s)
-    return f"{int(m.group(1)):02d}:{m.group(2)}" if m else ""
+def _secmin(v):
+    return round(_num(v) / 60, 1)
 
 
-def _minutes(v):
-    """Worked/break time -> minutes. Accepts seconds (int), 'HH:MM:SS', or minutes."""
-    if v is None or v == "":
-        return 0.0
-    s = str(v)
-    if ":" in s:
-        p = [int(x) for x in s.split(":")]
-        while len(p) < 3:
-            p.insert(0, 0)
-        return round(p[0] * 60 + p[1] + p[2] / 60, 1)
-    n = _num(v)
-    return round(n / 60, 1) if n > 1000 else round(n, 1)   # big number => seconds
+def _bh_hm(iso):
+    """ISO UTC timestamp (e.g. 2026-12-02T14:30:00Z) -> clock time HH:MM in Bahrain."""
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})", str(iso or ""))
+    if not m:
+        return ""
+    y, mo, d, H, M = (int(x) for x in m.groups())
+    return datetime(y, mo, d, H, M, tzinfo=timezone.utc).astimezone(BH).strftime("%H:%M")
 
 
 def map_api(x):
+    """Map one rider from the live API (/api/rider-live-operations) to our Rooster_Live columns."""
+    perf = x.get("performance") or {}
+    ts = perf.get("time_spent") or {}
+    di = x.get("deliveries_info") or {}
+    acc = perf.get("acceptance_rate")
+    st = str(x.get("status") or "").strip().replace("_", " ")
     return {
-        "id": str(_g(x, "employee_id", "rider_id", "id", "employeeId", "riderId", "rider.id", "employee.id") or "").strip(),
-        "name": str(_g(x, "name", "employee_name", "full_name", "rider_name", "employeeName", "rider.name", "employee.name") or "").strip(),
-        "phone": str(_g(x, "phone", "phone_number", "mobile", "phoneNumber", "rider.phone", "employee.phone") or "").strip(),
-        "start": _hm(_g(x, "shift_start", "session_start", "start_time", "shiftStart", "shift.start_at", "shift.start", "session.start")),
-        "end": _hm(_g(x, "shift_end", "session_end", "end_time", "shiftEnd", "shift.end_at", "shift.end", "session.end")),
-        "utr": _num(_g(x, "utr", "utr_ratio", "utilisation", "utilization")),
-        "deliveries": int(_num(_g(x, "deliveries", "completed_orders", "orders_delivered", "delivered_orders", "orders", "completedOrders"))),
-        "worked": _minutes(_g(x, "working_time", "worked_time", "working_minutes", "worked_minutes", "work_time", "workingTime", "time_worked")),
-        "accept": _num(_g(x, "acceptance_rate", "acceptance", "acceptance_pct", "acceptanceRate")),
-        "wallet": _num(_g(x, "wallet_balance", "wallet", "balance", "walletBalance")),
-        "breaks": int(_num(_g(x, "breaks", "breaks_count", "break_count", "number_of_breaks") or 0)),
-        "break_min": _minutes(_g(x, "break_time", "breaks_time", "break_minutes", "total_break_time", "breakTime")),
-        "late": _minutes(_g(x, "late_time", "late_minutes", "lateness", "late", "lateTime")),
-        "state": str(_g(x, "state", "status", "rider_state", "live_state", "shift_state", "current_state", "riderState") or "").strip(),
+        "id": str(x.get("employee_id") or "").strip(),
+        "name": re.sub(r"\s*-\s*BKR\s*$", "", str(x.get("name") or "")).strip(),
+        "phone": str(x.get("phone_number") or "").strip(),
+        "start": _bh_hm(x.get("active_shift_started_at")),
+        "end": _bh_hm(x.get("active_shift_ended_at")),
+        "utr": round(_num(perf.get("utilization_rate")), 2),
+        "deliveries": int(_num(di.get("completed_deliveries_count"))),
+        "worked": _secmin(ts.get("worked_seconds")),
+        "accept": round(_num(acc) * 100, 2) if acc is not None else 0,
+        "wallet": round(_num((x.get("wallet_info") or {}).get("balance")), 2),
+        "breaks": int(_num(ts.get("number_of_breaks"))),
+        "break_min": _secmin(ts.get("break_seconds")),
+        "late": _secmin(ts.get("late_seconds")),
+        "state": (st[:1].upper() + st[1:]) if st else "",   # "working" -> "Working"
     }
 
 
@@ -239,13 +222,6 @@ def main():
             api = fetch_live_api(page, reqs)
             if api:
                 log(f"Live API returned {len(api)} riders")
-                log("API SAMPLE " + json.dumps(api[0], default=str)[:1600])
-                try:   # TEMP: dump the raw shape so the field mapping can be finalised
-                    sheet(open_db(), "Debug_API", 2).update(range_name="A1", values=[
-                        ["sample1", json.dumps(api[0], default=str)[:48000]],
-                        ["sample2", json.dumps(api[1] if len(api) > 1 else {}, default=str)[:48000]]])
-                except Exception as e:
-                    log("debug write failed: " + str(e))
                 mapped = [m for m in (map_api(x) for x in api) if m["id"]]
                 good = sum(1 for m in mapped if m["state"])
                 if mapped and good >= len(mapped) * 0.8 and (not expected or len(mapped) >= expected * 0.8):
