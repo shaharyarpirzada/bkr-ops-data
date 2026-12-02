@@ -240,6 +240,12 @@ def main():
             if api:
                 log(f"Live API returned {len(api)} riders")
                 log("API SAMPLE " + json.dumps(api[0], default=str)[:1600])
+                try:   # TEMP: dump the raw shape so the field mapping can be finalised
+                    sheet(open_db(), "Debug_API", 2).update(range_name="A1", values=[
+                        ["sample1", json.dumps(api[0], default=str)[:48000]],
+                        ["sample2", json.dumps(api[1] if len(api) > 1 else {}, default=str)[:48000]]])
+                except Exception as e:
+                    log("debug write failed: " + str(e))
                 mapped = [m for m in (map_api(x) for x in api) if m["id"]]
                 good = sum(1 for m in mapped if m["state"])
                 if mapped and good >= len(mapped) * 0.8 and (not expected or len(mapped) >= expected * 0.8):
