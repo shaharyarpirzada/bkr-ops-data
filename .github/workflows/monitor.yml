@@ -1,0 +1,28 @@
+name: Staleness watchdog
+on:
+  schedule:
+    # Same trick as the Rooster job: one run checks every 10 min for ~5.5h, hourly schedule hands off.
+    - cron: "23 * * * *"
+  workflow_dispatch:
+concurrency: { group: monitor, cancel-in-progress: true }
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install gspread cryptography
+      - name: Settings from the BKROps secret
+        run: printf '%s\n' "$BKROPS" > .env
+        env:
+          BKROPS: ${{ secrets.BKROPS }}
+      - name: Check Rooster + Tableau freshness every 10 min for ~5.5 hours
+        run: |
+          end=$((SECONDS + 19800))
+          while [ $SECONDS -lt $end ]; do
+            python monitor.py || echo "check failed, will retry in 10 min"
+            sleep 600
+          done
+      - uses: liskin/gh-workflow-keepalive@v1
