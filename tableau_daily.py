@@ -16,7 +16,7 @@ Each view becomes a tab TB_<name> in BKR_ERP_Database.
   python tableau_daily.py --inspect   → nothing is written to Sheets; CSVs are saved in ./inspect/
 """
 import csv, io, os, re, sys
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -261,6 +261,17 @@ def main(inspect=False):
             new_dates = {x[dc] for x in data}
             old = ws.get_all_values()
             data = [x for x in old[1:] if old and old[0] == header and x[dc] not in new_dates] + data
+            keep_days = T.get("keep_hist_days", 120)             # cap history so the sheet stays fast to read
+            cutoff = (now_bh() - timedelta(days=keep_days)).date()
+            def _d(s):
+                try:
+                    mm, dd, yy = str(s).split("/"); return date(int(yy), int(mm), int(dd))
+                except Exception:
+                    return None                                   # unparseable date -> keep the row, don't lose data
+            before = len(data)
+            data = [x for x in data if (_d(x[dc]) is None or _d(x[dc]) >= cutoff)]
+            if len(data) < before:
+                log(f'   trimmed {before - len(data)} rows older than {keep_days} days')
         write_table(ws, header, data)
         log(f'Saved TB_{v["name"]} ({len(data)} rows, data up to {upto or "unknown"})')
 
