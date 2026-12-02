@@ -4,7 +4,7 @@ Tabs written in BKR_ERP_Database:
   Rooster_Live   latest picture of every rider (replaced each run)
   Live_Daily     one row per rider per shift per day (kept as history, updated each run)
 """
-import os, re
+import json, os, re
 from datetime import timedelta
 
 from playwright.sync_api import sync_playwright
@@ -125,6 +125,97 @@ def scrape(page, expected):
     return list(found.values())
 
 
+# ---------------- Live data via the Rooster API (reliable; the page scrape is only a fallback) ----------------
+# The Live 3PL page is backed by this JSON endpoint; reading it directly avoids the pagination / text
+# parsing problems of scraping the rendered page (missing riders, mangled states).
+LIVE_API = "/api/rider-live-operations/v1/external/city/1/riders"
+
+
+def _g(d, *keys):
+    """Case-insensitive lookup across candidate keys, with simple dotted-path support."""
+    for k in keys:
+        cur, ok = d, True
+        for part in k.split("."):
+            if isinstance(cur, dict):
+                hit = next((cur[kk] for kk in cur if kk.lower() == part.lower()), None)
+                cur = hit
+            else:
+                ok = False; break
+        if ok and cur not in (None, ""):
+            return cur
+    return None
+
+
+def _num(v):
+    try:
+        return float(str(v).replace(",", "").replace("%", "").strip())
+    except Exception:
+        return 0.0
+
+
+def _hm(v):
+    """A clock time HH:MM out of an ISO timestamp or an already-HH:MM string."""
+    s = str(v or "")
+    m = re.search(r"(\d{1,2}):(\d{2})", s)
+    return f"{int(m.group(1)):02d}:{m.group(2)}" if m else ""
+
+
+def _minutes(v):
+    """Worked/break time -> minutes. Accepts seconds (int), 'HH:MM:SS', or minutes."""
+    if v is None or v == "":
+        return 0.0
+    s = str(v)
+    if ":" in s:
+        p = [int(x) for x in s.split(":")]
+        while len(p) < 3:
+            p.insert(0, 0)
+        return round(p[0] * 60 + p[1] + p[2] / 60, 1)
+    n = _num(v)
+    return round(n / 60, 1) if n > 1000 else round(n, 1)   # big number => seconds
+
+
+def map_api(x):
+    return {
+        "id": str(_g(x, "employee_id", "rider_id", "id", "employeeId", "riderId", "rider.id", "employee.id") or "").strip(),
+        "name": str(_g(x, "name", "employee_name", "full_name", "rider_name", "employeeName", "rider.name", "employee.name") or "").strip(),
+        "phone": str(_g(x, "phone", "phone_number", "mobile", "phoneNumber", "rider.phone", "employee.phone") or "").strip(),
+        "start": _hm(_g(x, "shift_start", "session_start", "start_time", "shiftStart", "shift.start_at", "shift.start", "session.start")),
+        "end": _hm(_g(x, "shift_end", "session_end", "end_time", "shiftEnd", "shift.end_at", "shift.end", "session.end")),
+        "utr": _num(_g(x, "utr", "utr_ratio", "utilisation", "utilization")),
+        "deliveries": int(_num(_g(x, "deliveries", "completed_orders", "orders_delivered", "delivered_orders", "orders", "completedOrders"))),
+        "worked": _minutes(_g(x, "working_time", "worked_time", "working_minutes", "worked_minutes", "work_time", "workingTime", "time_worked")),
+        "accept": _num(_g(x, "acceptance_rate", "acceptance", "acceptance_pct", "acceptanceRate")),
+        "wallet": _num(_g(x, "wallet_balance", "wallet", "balance", "walletBalance")),
+        "breaks": int(_num(_g(x, "breaks", "breaks_count", "break_count", "number_of_breaks") or 0)),
+        "break_min": _minutes(_g(x, "break_time", "breaks_time", "break_minutes", "total_break_time", "breakTime")),
+        "late": _minutes(_g(x, "late_time", "late_minutes", "lateness", "late", "lateTime")),
+        "state": str(_g(x, "state", "status", "rider_state", "live_state", "shift_state", "current_state", "riderState") or "").strip(),
+    }
+
+
+def fetch_live_api(page, reqs):
+    """Fetch every page of the live API inside the logged-in page (so auth headers come for free)."""
+    cap = next(((u, h) for u, h in reversed(reqs) if LIVE_API in u), None)
+    if not cap:
+        return []
+    url, hdr = cap
+    hdr = {k: v for k, v in hdr.items() if not k.startswith(":") and k.lower() not in ("host", "content-length", "cookie", "referer", "user-agent")}
+    base = re.sub(r"[?#].*", "", url)
+    out, pg = [], 0
+    while pg < 40:
+        u = f"{base}?page={pg}&size=40"
+        r = page.evaluate("async ([u,h]) => { const r = await fetch(u,{headers:h,credentials:'include'}); return {s:r.status,t:await r.text()} }", [u, hdr])
+        if not (200 <= r["s"] < 300) or not r["t"].strip().startswith(("{", "[")):
+            break
+        j = json.loads(r["t"])
+        arr = j.get("content") or j.get("data") or j.get("riders") or j.get("items") or (j if isinstance(j, list) else [])
+        out += arr
+        if len(arr) < 40 or j.get("last") is True:
+            break
+        pg += 1
+    return out
+
+
 INSPECT = "--inspect" in os.sys.argv
 
 
@@ -135,15 +226,32 @@ def main():
         browser = p.chromium.launch(headless=os.getenv("HEADED") != "1")
         ctx = browser.new_context(storage_state=load_session("rooster"), viewport={"width": 1600, "height": 1200})
         page = ctx.new_page()
+        reqs, net = [], []
+        page.on("request", lambda q: reqs.append((q.url, q.headers)) if q.resource_type in ("xhr", "fetch") and "/api/" in q.url else None)
+        page.on("response", lambda r: net.append(f"{r.status} {r.request.resource_type} {r.url[:200]}") if r.request.resource_type in ("xhr", "fetch") else None)
         ensure_login(page, C["url"], lambda pg: "live-3pl" in pg.url and pg.locator("input[type=password]").count() == 0
                      and "Search Riders" in pg.evaluate("document.body.innerText"))
         page.wait_for_selector("text=/Showing \\d+ results/", timeout=60000)
         m = re.search(r"Showing (\d+) results", page.evaluate("document.body.innerText"))
         expected = int(m.group(1)) if m else 0
-        net = []
-        page.on("response", lambda r: net.append(f"{r.status} {r.request.resource_type} {r.url[:200]}") if r.request.resource_type in ("xhr", "fetch") else None)
-        riders = scrape(page, expected)
-        log(f"Page says {expected} riders; read {len(riders)}")
+        riders = []
+        try:
+            api = fetch_live_api(page, reqs)
+            if api:
+                log(f"Live API returned {len(api)} riders")
+                log("API SAMPLE " + json.dumps(api[0], default=str)[:1600])
+                mapped = [m for m in (map_api(x) for x in api) if m["id"]]
+                good = sum(1 for m in mapped if m["state"])
+                if mapped and good >= len(mapped) * 0.8 and (not expected or len(mapped) >= expected * 0.8):
+                    riders = mapped
+                    log(f"Using live API data: {len(riders)} riders, {good} with a state")
+                else:
+                    log(f"Live API mapping looked off ({len(mapped)} ids, {good} states vs {expected} expected); using page scrape")
+        except Exception as e:
+            log(f"Live API failed ({e}); using page scrape")
+        if not riders:
+            riders = scrape(page, expected)
+        log(f"Page says {expected} riders; using {len(riders)}")
         if INSPECT or (expected and len(riders) < expected * 0.9):
             os.makedirs("inspect", exist_ok=True)
             page.screenshot(path="inspect/rooster_screen.png", full_page=True)
