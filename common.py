@@ -188,7 +188,7 @@ def _wait_logged(page, logged_in, secs):
         page.wait_for_timeout(1500)
 
 
-def ensure_login(page, url, logged_in):
+def ensure_login(page, url, logged_in, _retry=False):
     """Open `url`; if a login form appears, fill email, password and the emailed code."""
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
     if _wait_logged(page, logged_in, 45):
@@ -247,6 +247,33 @@ def ensure_login(page, url, logged_in):
             if not _first(page, OTP_SEL, 500):
                 break
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
-    if not _wait_logged(page, logged_in, 60):
+    if _wait_logged(page, logged_in, 60):
+        log("Logged in")
+        return
+    _describe(page)
+    if _retry:
         raise RuntimeError(f"Login did not succeed (now on: {page.url}). Run once with HEADED=1 on your PC to see the screen.")
-    log("Logged in")
+    # The saved login (cookies + the site's own storage) can go stale so the site never opens even after a
+    # good Okta login. Start clean once: clear it all and log in again from scratch.
+    log("Login check failed; clearing the saved login and trying once more from scratch")
+    try:
+        page.evaluate("() => { try { localStorage.clear(); sessionStorage.clear(); } catch (e) {} }")
+    except Exception:
+        pass
+    page.context.clear_cookies()
+    ensure_login(page, url, logged_in, _retry=True)
+
+
+def _describe(page):
+    """What the page shows, without rider data (GitHub logs of a public repo are public)."""
+    try:
+        info = page.evaluate("""() => ({
+            title: document.title,
+            pw: document.querySelectorAll('input[type=password]').length,
+            inputs: [...document.querySelectorAll('input')].filter(i => i.offsetParent).map(i => i.type + ':' + (i.name || i.id || i.placeholder || '')).slice(0, 8),
+            buttons: [...document.querySelectorAll('button')].filter(b => b.offsetParent).map(b => b.innerText.trim()).filter(Boolean).slice(0, 8),
+            heads: [...document.querySelectorAll('h1,h2,h3')].map(h => h.innerText.trim()).filter(Boolean).slice(0, 6),
+            search: document.body ? document.body.innerText.includes('Search Riders') : false })""")
+        log(f"   page now: {page.url.split('?')[0]} | {info}")
+    except Exception as e:
+        log(f"   page now: {page.url.split('?')[0]} (could not read: {e})")
