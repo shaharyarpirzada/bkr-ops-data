@@ -140,7 +140,7 @@ def fetch_otp(sent_after, timeout=180, skip=()):
 # ---------------- Auto-login ----------------
 EMAIL_SEL = ["input[name=identifier]", "input[type=email]", "input[name=email]", "input[name=username]", "input[name=loginfmt]", "#username", "input[autocomplete=username]"]
 PASS_SEL = ["input[type=password]"]
-OTP_SEL = ["input[name='credentials.passcode']:not([type=password])", "input[autocomplete=one-time-code]", "input[name*=otp i]", "input[name*=code i]", "input[id*=otp i]", "input[id*=code i]", "input[inputmode=numeric]"]
+OTP_SEL = ["input[name='credentials.passcode']:not([type=password])", "input[autocomplete=one-time-code]", "input[name*=otp i]", "input[name*=code i]:not([type=radio]):not([type=checkbox]):not([type=hidden])", "input[id*=otp i]", "input[id*=code i]:not([type=radio]):not([type=checkbox])", "input[inputmode=numeric]"]
 NEXT_SEL = ["button[type=submit]", "input[type=submit]", "button:has-text('Next')", "button:has-text('Continue')",
             "button:has-text('Sign in')", "button:has-text('Log in')", "button:has-text('Login')", "button:has-text('Verify')"]
 
@@ -168,11 +168,30 @@ def _next(page):
     page.wait_for_timeout(2500)
 
 
+def _wait_logged(page, logged_in, secs):
+    """Rooster and Tableau can take 20-40 s to draw after opening. Keep checking instead of
+    deciding after a fixed few seconds (a too-early check made a valid session look expired)."""
+    end = time.time() + secs
+    while True:
+        try:
+            if logged_in(page):
+                return True
+        except Exception:
+            pass
+        try:   # a real login form is showing: no point waiting longer
+            if any(s in page.url for s in ("okta.com", "cloudflareaccess")) or page.locator("input[type=password]").count():
+                return False
+        except Exception:
+            pass
+        if time.time() > end:
+            return False
+        page.wait_for_timeout(1500)
+
+
 def ensure_login(page, url, logged_in):
     """Open `url`; if a login form appears, fill email, password and the emailed code."""
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(5000)
-    if logged_in(page):
+    if _wait_logged(page, logged_in, 45):
         log("Session still valid")
         return
     log("Session expired, logging in")
@@ -228,7 +247,6 @@ def ensure_login(page, url, logged_in):
             if not _first(page, OTP_SEL, 500):
                 break
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
-    page.wait_for_timeout(6000)
-    if not logged_in(page):
+    if not _wait_logged(page, logged_in, 60):
         raise RuntimeError(f"Login did not succeed (now on: {page.url}). Run once with HEADED=1 on your PC to see the screen.")
     log("Logged in")
